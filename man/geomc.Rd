@@ -75,7 +75,7 @@ the current state \eqn{x}. Default is False.}
 
 \item{gaus}{is True if both \eqn{f} and \eqn{g} are normal distributions. Default is True.}
 
-\item{imp}{A list of three elements controlling optional importance sampling.
+\item{imp}{A list of three (optionally four) elements controlling optional importance sampling.
 This list has components:
 \itemize{
 \item \code{enabled} Logical. If \code{FALSE} (default),
@@ -87,7 +87,11 @@ samples used when \code{enabled = TRUE}.
 \item \code{samp.base} Logical. If \code{TRUE}, the samples in the
 importance sampler are drawn from the base density \eqn{f};
 otherwise they are drawn from the approximate target density \eqn{g}.
-Default is \code{FALSE}.
+Default is \code{TRUE}.
+\item \code{dictionary} Optional logical (default \code{FALSE}). If \code{TRUE}, the estimated
+Bhattacharyya coefficients are stored for every state at which they are computed and reused when the
+state is revisited. Recommended for discrete targets when \code{ind = FALSE}; ignored when
+the coefficients are not estimated or \code{ind = TRUE}
 }
 When \code{gaus = TRUE}, the \code{imp} argument is ignored. Also, when \code{bhat.coef} is provided,
 the \code{imp} argument is ignored.}
@@ -112,6 +116,11 @@ The function returns a list with the following components:
 by the user.}
 \item{\code{var.ap.tar}}{The default covariance matrix used for the approximate target density if not provided
 by the user.}
+\item{\code{trials}}{Integer vector; \code{trials[i]} is the number of envelope draws needed by the proposal sampler at the
+state \code{samples[i, ]} (geometric with success probability \eqn{C_x/E_x}, independent of the draw).}
+\item{\code{env.mass}}{Vector of envelope masses \eqn{E_x} (\eqn{\le 3}) at the states \code{samples[i, ]}.}
+\item{\code{weights}}{The importance weights \code{trials / env.mass}, with conditional mean \eqn{1/C_x};
+use \code{sum(weights * t(samples)) / sum(weights)} to estimate \eqn{E_\psi t}.}
 }
 \description{
 geomc produces Markov chain samples from a user-defined target, which
@@ -147,6 +156,18 @@ and \eqn{g_i}. In addition, the user must set \code{gaus=FALSE} and either suppl
 (neither of which is the default for \code{gaus} or \code{imp}). This ensures that the algorithm uses either the user defined
 \code{bhat.coef} function or the importance sampling, rather than numerical integration or closed-form Gaussian expressions,
 for computing the Bhattacharyya coefficient \eqn{\langle \sqrt{f}, \sqrt{g_i} \rangle} for discrete distributions.
+
+\strong{Estimated geodesic distances (Algorithm 2).} When \code{gaus = FALSE} and \code{bhat.coef} is not
+supplied, the Bhattacharyya coefficients are estimated (by importance sampling if \code{imp$enabled = TRUE},
+otherwise by numerical integration) and clipped to \eqn{[0,1]}. The resulting plug-in mixture proposal is then
+in general not normalized, and \code{geomc} runs Algorithm 2 of Roy (2024): the proposal is sampled exactly by
+rejection from an envelope mixture \eqn{e_x = w_0 f + \sum_i w_i g_i}, and the usual Metropolis-Hastings ratio is used.
+The resulting chain is reversible with respect to \eqn{\psi_u(x) \propto C_x \psi(x)}, where \eqn{C_x} is the
+normalizing constant of the plug-in proposal at \eqn{x}; when \eqn{C_x} is constant (e.g. \code{ind = TRUE}) this is
+the target itself. Consistent estimates of \eqn{E_\psi t} are obtained by self-normalized reweighting with the
+returned \code{weights}, i.e. \code{sum(weights * t(samples)) / sum(weights)}. For discrete targets with
+\code{ind = FALSE}, set \code{imp$dictionary = TRUE} so that the estimate at a state is computed once and reused
+whenever the state is revisited (required for Algorithm 2).
 
 For a discussion and several illustrative examples of the \code{geomc} function, see the package vignette
 \code{vignette(package="geommc")}.

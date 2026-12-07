@@ -62,6 +62,11 @@
 #' \deqn{ beta.mean = \sum_{k=1}^{K} N_k E(\beta|\gamma^{(k)},y)/n.iter} and
 #' \deqn{beta.wam = \sum_{k=1}^K w_k E(\beta|\gamma^{(k)},y),} respectively.
 #' 
+#' The memory used by the internal caches of \code{geomc.vs} can be controlled with
+#' \code{options(geommc.crows.mem = , geommc.cache.mem = )}, given in numbers of doubles (8 bytes each).
+#' The defaults are \code{5e7} (about 400 MB) and \code{2.5e7} (about 200 MB), respectively. Smaller values,
+#' e.g. \code{options(geommc.crows.mem = 1e7, geommc.cache.mem = 5e6)}, reduce memory use at a small cost
+#' in speed; the MCMC output does not depend on these values.
 #' For a discussion and some illustrative examples of the \code{geomc.vs} function, see the package vignette
 #' \code{vignette(package="geommc")}.
 #' @return A list with components
@@ -138,7 +143,7 @@ geomc.vs=function(X,y,initial=NULL,n.iter=50,burnin=1,eps=0.5,symm=TRUE, move.pr
   if (any(is.na(X)) || any(is.na(y)))
     stop("X and y must not contain missing values")
   
-  if (any(!is.finite(as.matrix(X))) || any(!is.finite(y)))
+  if (any(!is.finite(if (inherits(X, "dgCMatrix")) X@x else X)) || any(!is.finite(y)))
     stop("X and y must not contain infinite values")
   
   if (sd(y) == 0)
@@ -218,7 +223,7 @@ geomc.vs=function(X,y,initial=NULL,n.iter=50,burnin=1,eps=0.5,symm=TRUE, move.pr
       stop("X contains constant columns (zero variance). Please remove them.")
     D = 1/sqrt(D)
   }  else   {
-    D = apply(X,2,sd)
+    D = colsd_dense(X, geommc_threads())
     if (any(D == 0))
       stop("X contains constant columns (zero variance). Please remove them.")
     D = 1/D
@@ -247,51 +252,52 @@ if (isTRUE(show.progress)) {
   }
 }
 
-logp.add.cur=addvar_vs(curr,n=nn,p=ncovar, x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-logp.del.cur=delvar_vs(curr, p=ncovar,x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-logp.swap.cur=swapvar_vs(curr, n=nn,p=ncovar, x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-logp.best.cur <- max(logp.add.cur, logp.del.cur, logp.swap.cur)
-log.cc.cur <- log(sum(exp(logp.add.cur - logp.best.cur)) +
-                sum(exp(logp.del.cur - logp.best.cur)) +
-                sum(exp(logp.swap.cur - logp.best.cur)))
-calc=thet_vs(curr,logp.add.cur,logp.del.cur,logp.swap.cur,logp.best.cur,log.cc.cur,ncovar,symm,move.prob)
-prod_c=calc[,1]
-theta_c=calc[,2]
-logp_curr=logp_vs_in(curr,X,yty,Xty,mult.c,add.c,lam,logw)
-        for (i in 1:n.iter) {
-          proposed = samp_phi_vs(curr,prod_c,theta_c,ncovar,logp.add.cur,logp.del.cur,logp.swap.cur,logp.best.cur,log.cc.cur,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw,eps)
-          logp.add.p=addvar_vs(proposed, n=nn,p=ncovar,x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-          logp.del.p=delvar_vs(proposed, p=ncovar,x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-          logp.swap.p=swapvar_vs(proposed, n=nn,p=ncovar,x=X, yty=yty, xty=Xty, mult.c, add.c, lam=lam, logw, D=D, xbar=xbar)$logp
-          logp.best.p <- max(logp.add.p, logp.del.p, logp.swap.p)
-          log.cc.p <- log(sum(exp(logp.add.p - logp.best.p)) +
-                              sum(exp(logp.del.p - logp.best.p)) +
-                              sum(exp(logp.swap.p - logp.best.p)))
-          calc=thet_vs(proposed,logp.add.p,logp.del.p,logp.swap.p,logp.best.p,log.cc.p,ncovar,symm,move.prob)
-          prod_p=calc[,1]
-          theta_p=calc[,2]
-          logp_prop=logp_vs_in(proposed,X,yty,Xty,mult.c,add.c,lam,logw)
-          logr = logp_prop+log_phi_vs(curr,proposed,prod_p,theta_p,ncovar,logp.best.p,log.cc.p,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw,eps)-logp_curr-log_phi_vs(proposed,curr,prod_c,theta_c,ncovar,logp.best.cur,log.cc.cur,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw,eps)
-            if (logr >=0 || log(runif(1L)) < logr){
-                curr = proposed
-                prod_c=prod_p
-                theta_c=theta_p
-                logp.add.cur=logp.add.p
-                logp.del.cur=logp.del.p
-                logp.swap.cur=logp.swap.p
-                logp.best.cur=logp.best.p
-                log.cc.cur=log.cc.p
-                logp_curr=logp_prop
-                ctr_accep = ctr_accep+1
-            }
-          log.post[i] <-logp_curr
-           if(length(curr)>0){
-          size[i] <- length(curr)
-          indices[(ctr.ind+1):(ctr.ind+size[i])] <- curr
-          ctr.ind <- ctr.ind+size[i]
-           }
-          if (isTRUE(show.progress)) pb$tick()
-        }
+crows <- make_crows_t(X, D, xbar)
+state_of <- function(m) model_state_cpp(m, nn, X, yty, Xty, mult.c, add.c, lam, logw, symm, move.prob, crows)
+## cache of visited models: proposals from a sticky current model repeat a lot
+cache <- new.env(hash = TRUE, size = 1024L)
+## Full states (p x p0 tables) are kept only while they fit in cache.limit doubles;
+## beyond that only the summary (logp, best, cc, prod, theta) is cached.
+## The summary is all the MH ratio needs; the tables are needed only if the
+## model is accepted.
+cache.size <- 0; cache.limit <- getOption("geommc.cache.mem", 2.5e7) #about 200 MB
+get_state <- function(m) {
+  key <- paste0("m", paste(m, collapse = ","))
+  st <- cache[[key]]
+  if (is.null(st)) {
+    st <- state_of(m)
+    sz <- ncovar * (length(m) + 2)
+    if (cache.size + sz <= cache.limit) {
+      assign(key, st, envir = cache); cache.size <<- cache.size + sz
+    } else {
+      st.small <- st; st.small$nb <- NULL
+      assign(key, st.small, envir = cache)
+    }
+  }
+  st
+}
+sc <- get_state(curr)
+smp <- new.env()
+tick.every <- max(1L, n.iter %/% 100L)
+for (i in 1:n.iter) {
+  proposed <- samp_phi_vs3(curr, sc, smp, ncovar, symm, move.prob, eps)
+  sp <- get_state(proposed)
+  logr <- sp$logp + log_phi_vs2(curr, proposed, sc$logp, sp$prod, sp$theta, ncovar, sp$best, sp$cc, symm, move.prob, eps) -
+    sc$logp - log_phi_vs2(proposed, curr, sp$logp, sc$prod, sc$theta, ncovar, sc$best, sc$cc, symm, move.prob, eps)
+  if (logr >= 0 || log(runif(1L)) < logr) {
+    if (is.null(sp$nb)) sp <- state_of(proposed)
+    curr <- proposed; sc <- sp; smp <- new.env(); ctr_accep <- ctr_accep + 1
+  }
+  log.post[i] <- sc$logp
+  if (length(curr) > 0) {
+    size[i] <- length(curr)
+    indices[(ctr.ind+1):(ctr.ind+size[i])] <- curr
+    ctr.ind <- ctr.ind+size[i]
+  }
+  if (isTRUE(show.progress) && (i %% tick.every == 0L || i == n.iter))
+    pb$update(i / n.iter)
+}
+
 indices <- indices[indices>0]
 cumsize <- cumsum(size)
 samps <- sparseMatrix(j=indices,p = c(0,cumsize),index1 = T,dims = c(n.iter,ncovar), x = T)
@@ -304,7 +310,7 @@ logpost.uniq.ind <-  !duplicated(log.postburn)
 log.postburn.uniq<-log.postburn[logpost.uniq.ind]
 weight.unnorm <- exp(log.postburn.uniq - max(log.postburn.uniq))
 weight <- weight.unnorm/sum(weight.unnorm)
-n.rep<-sapply(log.postburn.uniq, FUN=function(x){sum(x==log.postburn)})
+n.rep <- tabulate(match(log.postburn, log.postburn.uniq), nbins = length(log.postburn.uniq))
 samps.uniq<-samps.postburn[logpost.uniq.ind,,drop=FALSE]
 modelsize.uniq<-rowSums(samps.uniq)
 no.model.uniq<-sum(logpost.uniq.ind)
@@ -324,7 +330,8 @@ for(i in 1:no.model.uniq){
     beta.est[c(T, model_i), i] <- c(beta[1]-sum(beta[-1]*xbar[model_i]*D[model_i]),beta[-1] * D[model_i])
   }
 }
-beta.m<-rowSums(beta.est%*%diag(n.rep))/(n.iter-burnin+1)
-beta.wam <- rowSums(beta.est%*%diag(weight))
+beta.m   <- drop(beta.est %*% n.rep) / (n.iter - burnin + 1)
+beta.wam <- drop(beta.est %*% weight)
+
 return(list(samples=samps,acceptance.rate=ctr_accep/n.iter,log.p=log.post,mip=MIP,median.model=med.model,beta.mean=beta.m,wmip=WMIP,wam=model.WAM,beta.wam=beta.wam))
 }

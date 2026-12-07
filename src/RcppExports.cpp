@@ -64,6 +64,28 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// geomc_gauss_cpp
+List geomc_gauss_cpp(Function log_target, NumericVector initial, int n_iter, double eps, double v_base, double s_base, List mus, List sigs, NumericVector a, bool both_missing, bool diag_var, Nullable<Function> tick);
+RcppExport SEXP _geommc_geomc_gauss_cpp(SEXP log_targetSEXP, SEXP initialSEXP, SEXP n_iterSEXP, SEXP epsSEXP, SEXP v_baseSEXP, SEXP s_baseSEXP, SEXP musSEXP, SEXP sigsSEXP, SEXP aSEXP, SEXP both_missingSEXP, SEXP diag_varSEXP, SEXP tickSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Function >::type log_target(log_targetSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type initial(initialSEXP);
+    Rcpp::traits::input_parameter< int >::type n_iter(n_iterSEXP);
+    Rcpp::traits::input_parameter< double >::type eps(epsSEXP);
+    Rcpp::traits::input_parameter< double >::type v_base(v_baseSEXP);
+    Rcpp::traits::input_parameter< double >::type s_base(s_baseSEXP);
+    Rcpp::traits::input_parameter< List >::type mus(musSEXP);
+    Rcpp::traits::input_parameter< List >::type sigs(sigsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type a(aSEXP);
+    Rcpp::traits::input_parameter< bool >::type both_missing(both_missingSEXP);
+    Rcpp::traits::input_parameter< bool >::type diag_var(diag_varSEXP);
+    Rcpp::traits::input_parameter< Nullable<Function> >::type tick(tickSEXP);
+    rcpp_result_gen = Rcpp::wrap(geomc_gauss_cpp(log_target, initial, n_iter, eps, v_base, s_base, mus, sigs, a, both_missing, diag_var, tick));
+    return rcpp_result_gen;
+END_RCPP
+}
 // logp_vs_in_dense
 double logp_vs_in_dense(IntegerVector model, const arma::mat& X, double yty, const arma::vec& Xty, double mult_c, double add_c, double lam, double logw);
 RcppExport SEXP _geommc_logp_vs_in_dense(SEXP modelSEXP, SEXP XSEXP, SEXP ytySEXP, SEXP XtySEXP, SEXP mult_cSEXP, SEXP add_cSEXP, SEXP lamSEXP, SEXP logwSEXP) {
@@ -100,31 +122,8 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// colSumSq_dge
-/* the following codes are from the R package bravo */ NumericVector colSumSq_dge(NumericVector x, IntegerVector dim);
-RcppExport SEXP _geommc_colSumSq_dge(SEXP xSEXP, SEXP dimSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type dim(dimSEXP);
-    rcpp_result_gen = Rcpp::wrap(colSumSq_dge(x, dim));
-    return rcpp_result_gen;
-END_RCPP
-}
-// colSumSq_matrix
-NumericVector colSumSq_matrix(NumericMatrix x);
-RcppExport SEXP _geommc_colSumSq_matrix(SEXP xSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type x(xSEXP);
-    rcpp_result_gen = Rcpp::wrap(colSumSq_matrix(x));
-    return rcpp_result_gen;
-END_RCPP
-}
 // colMSD_dgc
-NumericVector colMSD_dgc(S4 mat, NumericVector m);
+/* the following codes are from the R package bravo */ NumericVector colMSD_dgc(S4 mat, NumericVector m);
 RcppExport SEXP _geommc_colMSD_dgc(SEXP matSEXP, SEXP mSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
@@ -143,6 +142,63 @@ BEGIN_RCPP
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< S4 >::type mat(matSEXP);
     rcpp_result_gen = Rcpp::wrap(colSUMIDX_dgc(mat));
+    return rcpp_result_gen;
+END_RCPP
+}
+// nbr_state_cpp
+List nbr_state_cpp(const arma::mat& Ct, IntegerVector model, const arma::vec& xty, int n, double yty, double mult_c, double add_c, double lam, double logw, bool symm, NumericVector move_prob, int threads);
+RcppExport SEXP _geommc_nbr_state_cpp(SEXP CtSEXP, SEXP modelSEXP, SEXP xtySEXP, SEXP nSEXP, SEXP ytySEXP, SEXP mult_cSEXP, SEXP add_cSEXP, SEXP lamSEXP, SEXP logwSEXP, SEXP symmSEXP, SEXP move_probSEXP, SEXP threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type Ct(CtSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type model(modelSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type xty(xtySEXP);
+    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    Rcpp::traits::input_parameter< double >::type yty(ytySEXP);
+    Rcpp::traits::input_parameter< double >::type mult_c(mult_cSEXP);
+    Rcpp::traits::input_parameter< double >::type add_c(add_cSEXP);
+    Rcpp::traits::input_parameter< double >::type lam(lamSEXP);
+    Rcpp::traits::input_parameter< double >::type logw(logwSEXP);
+    Rcpp::traits::input_parameter< bool >::type symm(symmSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type move_prob(move_probSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(nbr_state_cpp(Ct, model, xty, n, yty, mult_c, add_c, lam, logw, symm, move_prob, threads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// prep_sampler
+List prep_sampler(NumericVector lp, int K);
+RcppExport SEXP _geommc_prep_sampler(SEXP lpSEXP, SEXP KSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type lp(lpSEXP);
+    Rcpp::traits::input_parameter< int >::type K(KSEXP);
+    rcpp_result_gen = Rcpp::wrap(prep_sampler(lp, K));
+    return rcpp_result_gen;
+END_RCPP
+}
+// draw_sampler
+int draw_sampler(List s);
+RcppExport SEXP _geommc_draw_sampler(SEXP sSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type s(sSEXP);
+    rcpp_result_gen = Rcpp::wrap(draw_sampler(s));
+    return rcpp_result_gen;
+END_RCPP
+}
+// colsd_dense
+NumericVector colsd_dense(NumericMatrix X, int threads);
+RcppExport SEXP _geommc_colsd_dense(SEXP XSEXP, SEXP threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type X(XSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(colsd_dense(X, threads));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -167,12 +223,15 @@ static const R_CallMethodDef CallEntries[] = {
     {"_geommc_ldens_mvnormchol", (DL_FUNC) &_geommc_ldens_mvnormchol, 3},
     {"_geommc_rmvnorm", (DL_FUNC) &_geommc_rmvnorm, 2},
     {"_geommc_bc", (DL_FUNC) &_geommc_bc, 5},
+    {"_geommc_geomc_gauss_cpp", (DL_FUNC) &_geommc_geomc_gauss_cpp, 12},
     {"_geommc_logp_vs_in_dense", (DL_FUNC) &_geommc_logp_vs_in_dense, 8},
     {"_geommc_logp_vs_in_sparse", (DL_FUNC) &_geommc_logp_vs_in_sparse, 8},
-    {"_geommc_colSumSq_dge", (DL_FUNC) &_geommc_colSumSq_dge, 2},
-    {"_geommc_colSumSq_matrix", (DL_FUNC) &_geommc_colSumSq_matrix, 1},
     {"_geommc_colMSD_dgc", (DL_FUNC) &_geommc_colMSD_dgc, 2},
     {"_geommc_colSUMIDX_dgc", (DL_FUNC) &_geommc_colSUMIDX_dgc, 1},
+    {"_geommc_nbr_state_cpp", (DL_FUNC) &_geommc_nbr_state_cpp, 12},
+    {"_geommc_prep_sampler", (DL_FUNC) &_geommc_prep_sampler, 2},
+    {"_geommc_draw_sampler", (DL_FUNC) &_geommc_draw_sampler, 1},
+    {"_geommc_colsd_dense", (DL_FUNC) &_geommc_colsd_dense, 2},
     {"_geommc_rwm", (DL_FUNC) &_geommc_rwm, 5},
     {NULL, NULL, 0}
 };

@@ -116,6 +116,11 @@ of \eqn{\beta} computed as
 \deqn{ beta.mean = \sum_{k=1}^{K} N_k E(\beta|\gamma^{(k)},y)/n.iter} and
 \deqn{beta.wam = \sum_{k=1}^K w_k E(\beta|\gamma^{(k)},y),} respectively.
 
+The memory used by the internal caches of \code{geomc.vs} can be controlled with
+\code{options(geommc.crows.mem = , geommc.cache.mem = )}, given in numbers of doubles (8 bytes each).
+The defaults are \code{5e7} (about 400 MB) and \code{2.5e7} (about 200 MB), respectively. Smaller values,
+e.g. \code{options(geommc.crows.mem = 1e7, geommc.cache.mem = 5e6)}, reduce memory use at a small cost
+in speed; the MCMC output does not depend on these values.
 For a discussion and some illustrative examples of the \code{geomc.vs} function, see the package vignette
 \code{vignette(package="geommc")}.
 }

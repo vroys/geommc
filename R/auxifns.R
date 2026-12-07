@@ -23,6 +23,152 @@ check_fraction_01 <- function(x, name) {
     stop(sprintf("%s must be a finite numeric scalar in [0, 1]", name))
   }
 }
+## Cholesky factors of the last few distinct matrices seen (compared with identical()).
+make_chol_cache <- function(size = 8L) {
+  keys <- vector("list", size); vals <- vector("list", size); pos <- 0L
+  function(S) {
+    S <- as.matrix(S)
+    for (i in seq_len(size)) if (!is.null(keys[[i]]) && identical(keys[[i]], S)) return(vals[[i]][[1]])
+    R <- tryCatch(chol(S), error = function(e) NULL)
+    pos <<- pos %% size + 1L
+    keys[[pos]] <<- S; vals[[pos]] <<- list(R)
+    R
+  }
+}
+
+## log N(y; mu, S) with S's Cholesky factor taken from the cache
+ldens_gauss <- function(y, mu, S, cache) {
+  R <- cache(S)
+  if (is.null(R)) return(-Inf)
+  ldens_mvnormchol(y, mu, R)
+}
+
+## Bhattacharyya coefficient, caching the parts that
+## depend only on the two covariance matrices.
+make_bc_cache <- function(size = 8L) {
+  k1 <- vector("list", size); k2 <- vector("list", size); vals <- vector("list", size); pos <- 0L
+  function(mu1, mu2, sig1, sig2, diag_var) {
+    mu1 <- as.numeric(mu1); mu2 <- as.numeric(mu2)
+    if (length(mu1) == 1L) {
+      s1 <- as.numeric(sig1)[1]; s2 <- as.numeric(sig2)[1]
+      d <- mu1 - mu2; ss <- s1 + s2
+      prod <- exp(-d * d / (4 * ss) - 0.5 * (log(ss) - log(2 * sqrt(s1 * s2))))
+    } else if (diag_var) {
+      d1 <- diag(as.matrix(sig1)); d2 <- diag(as.matrix(sig2)); s <- 0.5 * (d1 + d2)
+      prod <- exp(-sum((mu1 - mu2)^2 / s) / 8 - 0.5 * (sum(log(s)) - 0.5 * sum(log(d1) + log(d2))))
+    } else {
+      sig1 <- as.matrix(sig1); sig2 <- as.matrix(sig2); hit <- 0L
+      for (i in seq_len(size)) if (!is.null(k1[[i]]) && identical(k1[[i]], sig1) && identical(k2[[i]], sig2)) { hit <- i; break }
+      if (hit == 0L) {
+        R <- chol(0.5 * (sig1 + sig2))
+        cst <- sum(log(diag(R))) - 0.5 * (sum(log(diag(chol(sig1)))) + sum(log(diag(chol(sig2)))))
+        pos <<- pos %% size + 1L; hit <- pos
+        k1[[hit]] <<- sig1; k2[[hit]] <<- sig2; vals[[hit]] <<- list(R = R, cst = cst)
+      }
+      v <- vals[[hit]]
+      z <- backsolve(v$R, mu1 - mu2, transpose = TRUE)
+      prod <- exp(-sum(z * z) / 8 - v$cst)
+    }
+    c(prod, acos(max(.Machine$double.eps, min(prod, 1 - 1e-16))))
+  }
+}
+
+
+## log h_j(y | x) for all components, from lf = log f(y|x), lg = log g_j(y|x)
+##   h_j = (sqrt(g_j) - p_j sqrt(f))^2 / (1 - p_j^2)
+log_h <- function(lf, lg, prod) {
+  out <- rep(-Inf, length(prod))
+  j <- which(prod < 1)
+  if (length(j)) {
+    A <- 0.5 * lg[j]; B <- log(prod[j]) + 0.5 * lf
+    m <- pmax(A, B)
+    v <- 2 * (m + log1p(-exp(-abs(A - B)))) - log(1 - prod[j]^2)
+    v[m == -Inf] <- -Inf
+    out[j] <- v
+  }
+  out
+}
+
+## log phi(y | x) from the log densities at y
+log_phi_fast <- function(a, lf, lg, prod, theta, eps) {
+  coef <- if (eps == 1) prod^2 else cos(eps * theta)^2
+  coef <- pmin(pmax(coef, 0), 1)                  # one weight per component
+  lh <- log_h(lf, lg, prod)                       # length k
+  log_c1 <- log(coef)                             # -Inf when coef == 0
+  log_c2 <- log(1 - coef)                         # -Inf when coef == 1
+  u <- log_c1 + lf; v <- log_c2 + lh
+  m <- pmax(u, v)
+  lphi <- ifelse(m == -Inf, -Inf, m + log(exp(u - m) + exp(v - m)))   # log phi_i
+  keep <- a > 0                                   # a_i = 0 contributes nothing
+  w <- log(a[keep]) + lphi[keep]
+  M <- max(w)
+  if (M == -Inf) return(-Inf)
+  M + log(sum(exp(w - M)))                        # log sum_i a_i phi_i
+}
+## rejection sampler for h; returns the draw together with its log densities
+samp_h_fast <- function(curr, prod, kk, ldens.base, ldens.ap.tar, samp.base, samp.ap.tar) {
+  p2 <- prod[kk]^2; lp2 <- log(p2); l1mp2 <- log1p(-p2)
+  max.try <- max(200000, 2000 * (1 + p2) / (1 - p2))
+  thr <- 1 / (1 + p2)
+  attempts <- 0
+  repeat {
+    attempts <- attempts + 1
+    if (attempts > max.try)
+      stop("Rejection sampler for h is taking too long to generate a proposal.\n        Try reducing eps, and adjusting other input functions,\n         or use a different starting vector.")
+    x <- if (runif(1L) <= thr) samp.ap.tar(curr, kk) else samp.base(curr)
+    lf <- ldens.base(x, curr); lg <- ldens.ap.tar(x, curr)
+    lh <- log_h(lf, lg[kk], prod[kk])
+    m <- max(lg[kk], lp2 + lf)
+    rhs <- lh + l1mp2 - (m + log(exp(lg[kk] - m) + exp(lp2 + lf - m)))
+    if (!is.finite(rhs)) rhs <- -Inf
+    if (log(runif(1)) < rhs) return(list(x = x, lf = lf, lg = lg))
+  }
+}
+
+samp_phi_fast <- function(a, curr, prod, theta, eps, ldens.base, ldens.ap.tar, samp.base, samp.ap.tar) {
+  kk <- length(a)
+  s.a <- if (kk > 1) sample.int(kk, 1L, prob = a) else 1
+  if (prod[s.a] >= 1) return(list(x = samp.base(curr)))
+  weight <- if (eps == 1) prod[s.a]^2 else (cos(eps * theta[s.a]))^2
+  if (runif(1L) <= weight) return(list(x = samp.base(curr)))
+  samp_h_fast(curr, prod, s.a, ldens.base, ldens.ap.tar, samp.base, samp.ap.tar)
+}
+
+env_weights <- function(a, prod, theta, eps) {
+  coef <- if (eps == 1) prod^2 else cos(eps * theta)^2
+  coef <- pmin(pmax(coef, 0), 1)
+  s2 <- 1 - coef
+  pos <- prod < 1
+  w.i <- numeric(length(a))
+  w.i[pos] <- a[pos] * s2[pos] / (1 - prod[pos]^2)
+  w.0 <- sum(a * coef) + sum(a[pos] * s2[pos] * prod[pos]^2 / (1 - prod[pos]^2))
+  list(w0 = w.0, wi = w.i, E = w.0 + sum(w.i))
+}
+
+samp_phi_env <- function(a, curr, prod, theta, eps, ldens.base, ldens.ap.tar,
+                         samp.base, samp.ap.tar, max.try = 1e6) {
+  k <- length(a)
+  w <- env_weights(a, prod, theta, eps)
+  probs <- c(w$w0, w$wi) / w$E
+  lw <- log(c(w$w0, w$wi))                        # -Inf for zero weights
+  n.try <- 0L
+  repeat {
+    n.try <- n.try + 1L
+    if (n.try > max.try)
+      stop("The sampler for the proposal is taking too long to generate a draw.\n        
+           Try reducing eps, and adjusting other input functions,\n         
+           or use a different starting vector.")
+    j <- sample.int(k + 1L, 1L, prob = probs) - 1L
+    x <- if (j == 0L) samp.base(curr) else samp.ap.tar(curr, j)
+    lf <- ldens.base(x, curr); lg <- ldens.ap.tar(x, curr)
+    le.terms <- lw + c(lf, lg)                    # log of w0 f(x) and w_i g_i(x)
+    m <- max(le.terms)
+    le <- if (m == -Inf) -Inf else m + log(sum(exp(le.terms - m)))
+    lphi <- log_phi_fast(a, lf, lg, prod, theta, eps)
+    if (is.finite(lphi) && log(runif(1L)) <= lphi - le)
+      return(list(x = x, lf = lf, lg = lg, lphi = lphi, T = n.try, E = w$E))
+  }
+}
 ###log of multivariate normal density for constant variance sig
 ldens_mvnorm_diag=function(y,mean,sig){
   y    <- as.numeric(y)
@@ -45,163 +191,37 @@ msejd<-function(mat){
   diffs <- mat[2:niter, ,drop = FALSE] - mat[1:(niter - 1), ,drop = FALSE]
   return(sum(diffs * diffs) / (niter - 1))
 }
-#cmpute prod_curr= <f(y|curr), g(y|curr)> and \theta_curr
+#compute prod_curr = <sqrt(f(.|curr)), sqrt(g_j(.|curr))>, j = 1..k, by numerical integration, and theta_curr
 thet=function(curr,k,imp,dens.base,dens.ap.tar,samp.base,samp.ap.tar){
-  prod=numeric(k)
-  if (!imp$enabled) {
-    prod <- sapply(seq_len(k), function(j) {
-      out <- divonne(
-        function(y) {
-          f.ap  <- dens.ap.tar(y, curr)[j]
-          f.bas <- dens.base(y, curr)
-          sqrt(f.ap * f.bas)
-        },
-        lowerLimit = rep(-Inf, length(curr)),
-        upperLimit = rep(Inf,  length(curr)),
-        absTol = 1e-2
-      )$integral
-    })
-  } else {
-    if (imp$samp.base) {
-      samples_list <- lapply(seq_len(imp$n.samp), function(i) {
-        out <- samp.base(curr)
-        matrix(out, ncol = 1)
-      })
-      samp.store <- do.call(cbind, samples_list)
-      imp.store=apply(samp.store,2,function (y) sqrt(dens.ap.tar(y,curr)/dens.base(y,curr)))
-      imp.store[!is.finite(imp.store)] <- 0
-      prod <- if (k > 1) rowMeans(imp.store) else mean(imp.store)
-    } else {
-      for (j in seq_len(k)) {
-        samples_list <- lapply(seq_len(imp$n.samp), function(i) {
-          out <- samp.ap.tar(curr, kk = j)
-          matrix(out, ncol = 1)
-        })
-        samp.store <- do.call(cbind, samples_list)
-        imp.store=apply(samp.store,2,function (y) sqrt(dens.base(y,curr)/dens.ap.tar(y,curr)[j]))
-        imp.store[!is.finite(imp.store)] <- 0
-        prod[j] <- mean(imp.store)
-      }
-    }
-  }
+  prod <- sapply(seq_len(k), function(j) {
+    divonne(
+      function(y) sqrt(dens.ap.tar(y, curr)[j] * dens.base(y, curr)),
+      lowerLimit = rep(-Inf, length(curr)),
+      upperLimit = rep(Inf,  length(curr)),
+      absTol = 1e-2
+    )$integral
+  })
   angle <- acos(pmin(pmax(prod, .Machine$double.eps), 1 - 1e-16))
   return(unname(cbind(prod, angle)))
 }
-#cmpute prod_curr= <f(y|curr), g(y|curr)> and \theta_curr either by bc or thet
-compute_prod_theta <- function(x, k, gaus, imp,
-                               mean.base, var.base, dens.base, samp.base,
-                               mean.ap.tar, var.ap.tar, dens.ap.tar, samp.ap.tar,
-                               bhat.coef, diag.v.ap, dd) {
-  if (!gaus) {
-    if(!is.null(bhat.coef)){
-      prod <- bhat.coef(x)
-      angle <- acos(pmin(pmax(prod, .Machine$double.eps), 1 - 1e-16))
-      return(unname(cbind(prod, angle)))
-    }else{
-    return(thet(x,k,imp,dens.base,dens.ap.tar,samp.base,samp.ap.tar))
-    }
-  }
-  mb  <- mean.base(x)
-  map <- mean.ap.tar(x)
-  vb  <- var.base(x)
-  vap <- var.ap.tar(x)
-  
-  out <- matrix(0, nrow = k, ncol = 2)
-  
-  for (ii in seq_len(k)) {
-    idx <- ((ii-1)*dd + 1):(ii*dd)
-    mean_ap_i <- map[idx]
-    var_ap_i  <- if (dd == 1)
-      matrix(vap, nrow = 1)[, idx, drop = FALSE]
-    else
-      vap[, idx, drop = FALSE]
-    out[ii, ] <- bc(
-      mb,
-      mean_ap_i,
-      vb,
-      var_ap_i,
-      diag.v.ap
-    )
-  }
-  return(out)
-}
-#h(x|curr) with prod_curr #this returns a vector of length k
-dens_h=function(x,curr,prod,dens.base,dens.ap.tar){
-  kk=length(prod)
-  ind.j=which(prod<1)
-  if (length(ind.j) == 0) return(numeric(kk))
-  val=numeric(kk)
-  sqrt_tar <- sqrt(dens.ap.tar(x,curr))
-  sqrt_base <- sqrt(dens.base(x, curr))
-  val[ind.j] <- (sqrt_tar[ind.j] - prod[ind.j] * sqrt_base)^2 / (1 - prod[ind.j]^2)
-  return(val)
-}
-#sample from u(.|curr)
-samp_u = function(curr,prod,kk=1,samp.base,samp.ap.tar){
-  if(runif(1L)<=1/(1+prod[kk]^2)) return(samp.ap.tar(curr,kk))
-  else return(samp.base(curr))
-}
-#sample from h(.|curr)#is called only if prod[kk]<1
-samp_h = function(curr,prod,kk=1,dens.base,dens.ap.tar,samp.base,samp.ap.tar){
-  max.try = max(200000, 2000*(1+prod^2)/(1-prod^2))
-  success <- FALSE
-  attempts <- 0
-  
-  while (!success) {
-    attempts <- attempts + 1
-    if (attempts > max.try) {
-      stop(print(
-        "Rejection sampler for h is taking too long to generate a proposal. 
-        Try reducing eps, and adjusting other input functions, 
-         or use a different starting vector."
-      ))
-    }
-    x<-samp_u(curr,prod,kk,samp.base,samp.ap.tar)
-    rhs<- log(dens_h(x,curr,prod,dens.base,dens.ap.tar)[kk])+log1p(-prod[kk]^2)-log(dens.ap.tar(x,curr)[kk]+ prod[kk]^2*dens.base(x,curr))
-    rhs[!is.finite(rhs)] <- -Inf
-    success <- log(runif(1)) < rhs
-  }
-  return(x)
-}
 
-log_phi = function(a,x,curr,prod,theta,eps,dens.base,dens.ap.tar){
-  kk=length(a)
-  val=numeric(kk)
-  if (eps == 1) {
-    coef <- prod^2
+## thet() by importance sampling
+thet_imp_fast <- function(curr, k, imp, dens.base, dens.ap.tar, samp.base, samp.ap.tar) {
+  ns <- imp$n.samp; prod <- numeric(k)
+  if (imp$samp.base) {
+    ys <- lapply(seq_len(ns), function(i) samp.base(curr))
+    w <- vapply(ys, function(y) sqrt(dens.ap.tar(y, curr) / dens.base(y, curr)), numeric(k))
+    w[!is.finite(w)] <- 0
+    prod <- if (k > 1) rowMeans(w) else mean(w)
   } else {
-    coef <- cos(eps * theta)^2
+    for (j in seq_len(k)) {
+      ys <- lapply(seq_len(ns), function(i) samp.ap.tar(curr, kk = j))
+      w <- vapply(ys, function(y) sqrt(dens.base(y, curr) / dens.ap.tar(y, curr)[j]), numeric(1))
+      w[!is.finite(w)] <- 0
+      prod[j] <- mean(w)
+    }
   }
-  coef <- min(max(coef, 0), 1)
-  f1 <- dens.base(x, curr)                   
-  f2 <- dens_h(x, curr, prod, dens.base, dens.ap.tar)
-  log_f1 <- log(f1)
-  log_f2 <- log(f2)
-  log_c1 <- if (coef > 0) log(coef) else -Inf
-  log_c2 <- if (coef < 1) log(1 - coef) else -Inf
-  m <- pmax(log_c1 + log_f1, log_c2 + log_f2)
-  val <- m + log(exp(log_c1 + log_f1 - m) + exp(log_c2 + log_f2 - m))
-  return(sum(a*val))
-}
-#sample from phi(|curr)
-samp_phi = function(a,curr,prod,theta,eps,dens.base,dens.ap.tar,samp.base,samp.ap.tar){
-  kk=length(a)
-  s.a <- if (kk > 1) sample.int(kk, 1L, prob = a) else 1
-  if(prod[s.a]==1){
-    return(samp.base(curr))
-  }
-  if (eps == 1) {
-    weight <- prod[s.a]^2
-  } else {
-    weight <- (cos(eps * theta[s.a]))^2
-  }
-  if (runif(1L) <= weight) {
-    return(samp.base(curr))
-  } else {
-    return(samp_h(curr, prod, s.a,
-                  dens.base, dens.ap.tar,
-                  samp.base, samp.ap.tar))
-  }
+  unname(cbind(prod, acos(pmin(pmax(prod, .Machine$double.eps), 1 - 1e-16))))
 }
 genfvar <- function(log.target, initial, dd) {
   n_pilot <- pmin(500, pmax(150, ceiling(5000 / dd)))

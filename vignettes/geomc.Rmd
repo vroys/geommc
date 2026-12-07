@@ -1279,6 +1279,114 @@ comparison <- data.frame(
 )
 print(round(comparison, 4))
 ```
+## Discrete Distribution (Binomial): Run geomc with Random Walk Base and Estimated Bhattacharyya Coefficients (an example with `ind` set as FALSE)
+
+We now return to the random walk base pmf $f(y|x)$ of the first example, but
+take an informative approximate target pmf, namely another Binomial pmf
+$$
+g(y) = \binom{m}{y} p_1^y (1-p_1)^{m-y}, \quad y = 0, 1, 2, \ldots, m,
+$$
+with $p_1 \neq p$, and we do not supply `bhat.coef`. Since $f(\cdot|x)$ depends on the current state,
+`ind` must be FALSE, and the Bhattacharyya coefficient
+$\langle \sqrt{f(\cdot|x)}, \sqrt{g} \rangle$ is estimated by importance sampling at every state visited.
+When the Bhattacharyya coefficients are estimated, the plug-in proposal is in general not normalized, and `geomc` automatically runs Algorithm 2
+of Roy (2024). The proposal is drawn exactly by rejection sampling. The resulting chain targets
+$\psi_u(x) \propto C_x \psi(x)$, where $C_x$ is the total mass of the plug-in proposal at $x$. In addition to the samples, `geomc` returns `weights`, and
+self-normalized averages with these weights consistently estimate expectations under the target $\psi$.
+
+```{r binomial-alg2}
+# Binomial parameters
+size <- 10
+true_prob <- 0.3
+
+# Random walk base density on {0, 1, ..., size} (as in the first example)
+dens.base <- function(y, x) {
+  if (x > 0 && x < size) return(if (y == x - 1 || y == x + 1) 0.5 else 0)
+  if (x == 0)    return(if (y == 0 || y == 1) 0.5 else 0)
+  if (x == size) return(if (y == size - 1 || y == size) 0.5 else 0)
+  0
+}
+samp.base <- function(x) {
+  if (x > 0 && x < size) return(x + sample(c(-1, 1), 1))
+  if (x == 0) return(sample(c(0, 1), 1))
+  sample(c(size - 1, size), 1)
+}
+
+# Approximate target: another binomial with a different success probability
+dens.ap.tar <- function(y, x) dbinom(y, size, 0.4) # p_1 = 0.4
+samp.ap.tar <- function(x, kk = 1) rbinom(1, size, 0.4)
+
+set.seed(123)
+result_binom_alg2 <- geomc(
+  logp = list(
+    log.target = function(y) dbinom(y, size, true_prob, log = TRUE),
+    dens.base = dens.base,
+    samp.base = samp.base,
+    dens.ap.tar = dens.ap.tar,
+    samp.ap.tar = samp.ap.tar
+  ),
+  initial = 2,
+  n.iter = 5000,
+  ind = FALSE,   # the base density depends on the current state
+  gaus = FALSE,  # Not Gaussian
+  imp = list(
+    enabled = TRUE,
+    n.samp = 10,        # deliberately small, so that the estimates are noisy
+    samp.base = FALSE,  # importance sampling with draws from g
+    dictionary = TRUE   # estimate once per state and reuse on revisits
+  )
+)
+
+cat("Acceptance rate:", round(result_binom_alg2$acceptance.rate, 3), "\n")
+cat("Average number of draws per proposal:", round(mean(result_binom_alg2$trials), 3), "\n")
+```
+
+Since the state space is discrete, the chain revisits states often. Setting `imp$dictionary = TRUE` stores
+the estimated coefficient for every state at which it is computed, and reuses it when that state is revisited.
+Algorithm 2 needs this because the estimate at a state must not change between visits. It also
+saves computation. The returned `trials` are the numbers of draws used by the proposal sampler, and
+`weights = trials / env.mass` have conditional mean $1/C_x$ given the state $x$.
+
+### Comparing with True Distribution
+
+```{r binomial-plot-alg2, fig.width=7, fig.height=5}
+y_alg2 <- result_binom_alg2$samples[, 1]
+w_alg2 <- result_binom_alg2$weights
+
+# Unweighted proportions (estimate psi_u) and weighted proportions (estimate psi)
+obs_prop_alg2 <- as.numeric(table(factor(y_alg2, levels = 0:size))) / length(y_alg2)
+wt_prop_alg2 <- as.numeric(tapply(w_alg2, factor(y_alg2, levels = 0:size), sum))
+wt_prop_alg2[is.na(wt_prop_alg2)] <- 0
+wt_prop_alg2 <- wt_prop_alg2 / sum(wt_prop_alg2)
+
+# True probabilities
+true_prob_vals <- dbinom(0:size, size, true_prob)
+
+barplot(rbind(obs_prop_alg2, wt_prop_alg2, true_prob_vals),
+        beside = TRUE,
+        names.arg = 0:size,
+        col = c("lightblue", "lightgreen", "red"),
+        main = "Binomial Distribution: Samples vs Truth",
+        xlab = "Value",
+        ylab = "Probability",
+        legend.text = c("Unweighted", "Weighted", "True"),
+        args.legend = list(x = "topright"))
+```
+
+```{r binomial-table-alg2}
+comparison_alg2 <- data.frame(
+  Value = 0:size,
+  Unweighted = obs_prop_alg2,
+  Weighted = wt_prop_alg2,
+  True = true_prob_vals
+)
+print(round(comparison_alg2, 4))
+
+# Mean estimates: plain average and weighted average
+cat("True mean:", size * true_prob,
+    " Unweighted:", round(mean(y_alg2), 3),
+    " Weighted:", round(sum(w_alg2 * y_alg2) / sum(w_alg2), 3), "\n")
+```
 ## Summary of Non-Default Settings
 
 ### When to Use Custom Specifications
@@ -1295,6 +1403,7 @@ print(round(comparison, 4))
 
 6. **Base and approximate targets don't depend on the current state**: If both base and approximate targets don't depend on the current state, `ind` should be set TRUE to avoid unnecessary inner product computation in every Markov chain iteration.
 
+7. **Estimated Bhattacharyya coefficients**: when gaus = FALSE and bhat.coef is not provided, geomc runs Algorithm 2; use the returned weights for estimation, and set imp$dictionary = TRUE for discrete targets with ind = FALSE.
 
 ## References
 

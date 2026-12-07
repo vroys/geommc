@@ -1,48 +1,108 @@
 #' @noRd
 #' @keywords internal
-logp_vs_in <- function(model, X, yty, Xty, mult_c, add_c, lam, logw) {
-  if (is.null(model)) {
-    model <- integer(0)
-  }
-  
-  if (inherits(X, "dgCMatrix") || inherits(X, "sparseMatrix")) {
-    logp_vs_in_sparse(model, X, yty, Xty, mult_c, add_c, lam, logw)
-  } else {
-    logp_vs_in_dense(model, X, yty, Xty, mult_c, add_c, lam, logw)
+make_crows_t <- function(X, D, xbar, max.cols = max(50L, as.integer(getOption("geommc.crows.mem", 5e7) / ncol(X)))) {
+# about 400 MB.
+  p <- ncol(X); store <- new.env(hash = TRUE); nstored <- 0L
+  function(model) {
+    out <- matrix(0, p, length(model))
+    for (j in seq_along(model)) {
+      k <- model[j]; key <- as.character(k)
+      r <- store[[key]]
+      if (is.null(r)) {
+        xk <- (as.numeric(X[, k]) - xbar[k]) * D[k]
+        r <- as.numeric(crossprod(xk, X)) * D
+        if (nstored >= max.cols) { rm(list = ls(store), envir = store); nstored <<- 0L }
+        assign(key, r, envir = store); nstored <<- nstored + 1L
+      }
+      out[, j] <- r
+    }
+    out
   }
 }
-thet_vs <- function(model, logp.add, logp.del, logp.swap, logp.best, log_cc, ncovar, symm, move.prob) {
-  dim <- length(model)
-  half_logp.add <- 0.5 * (logp.add - logp.best - log_cc)
-  half_logp.del <- 0.5 * (logp.del - logp.best - log_cc)
-  half_logp.swap <- 0.5 * (logp.swap - logp.best - log_cc)
-  
-  if (symm) {
-    inv_sqrt_2ncovar <- 1 / sqrt(2 * ncovar)
-    
-    if (dim == 0) {
-      prod <- sum(exp(half_logp.add)) * inv_sqrt_2ncovar
-    } else if (dim == ncovar) {
-      prod <- sum(exp(half_logp.del)) * inv_sqrt_2ncovar
-    } else {
-      prod <- (sum(exp(half_logp.add)) + sum(exp(half_logp.del))) * inv_sqrt_2ncovar +
-        sum(exp(half_logp.swap)) / sqrt(2 * dim * (ncovar - dim))
-    }
-  } else {
-    if (dim == 0) {
-      prod <- sum(exp(half_logp.add)) * sqrt(move.prob[1] / ncovar)
-    } else if (dim == ncovar) {
-      prod <- sum(exp(half_logp.del)) * sqrt(move.prob[2] / ncovar)
-    } else {
-      prod <- sum(exp(half_logp.add)) * sqrt(move.prob[1] / (ncovar - dim)) +
-        sum(exp(half_logp.del)) * sqrt(move.prob[2] / dim) +
-        sum(exp(half_logp.swap)) * sqrt(move.prob[3] / (dim * (ncovar - dim)))
-    }
+
+model_state_cpp <- function(model, nn, X, yty, Xty, mult.c, add.c, lam, logw, symm, move.prob, crows) {
+  Ct <- if (length(model)) crows(model) else matrix(0, length(Xty), 0L)
+  st <- nbr_state_cpp(Ct, as.integer(model), Xty, as.integer(nn), yty, mult.c, add.c, lam, logw,
+                      symm, as.numeric(move.prob), geommc_threads())
+  list(nb = list(add = st$add, del = st$del, swap = st$swap, logp = st$logp),
+       best = st$best, cc = st$cc, w = st$w, prod = st$prod, theta = st$theta, logp = st$logp)
+}
+
+## Samplers for the CURRENT model only: built lazily on first use and dropped
+## when the chain moves (smp is an environment created per current model).
+get_sampler <- function(smp, which, nb) {
+  s <- smp[[which]]
+  if (is.null(s)) { s <- prep_sampler(as.vector(nb[[which]])); assign(which, s, envir = smp) }
+  s
+}
+
+samp_g_vs3 <- function(model, ncovar, st, smp) {
+  p0 <- length(model); p <- ncovar; nb <- st$nb
+  if (p0 == 0L) return(draw_sampler(get_sampler(smp, "add", nb)))
+  if (p0 == p) return(samp_g_vs(model, ncovar, nb$add, nb$del, nb$swap, st$best))
+  move <- sample.int(3L, 1L, prob = st$w)
+  if (move == 1L) return(sort.int(c(model, draw_sampler(get_sampler(smp, "add", nb)))))
+  if (move == 2L) return(setdiff(model, draw_sampler(get_sampler(smp, "del", nb))))
+  idx <- draw_sampler(get_sampler(smp, "swap", nb))
+  model[((idx - 1L) %/% p) + 1L] <- ((idx - 1L) %% p) + 1L
+  sort.int(model)
+}
+
+samp_h_vs3 <- function(curr, st, smp, ncovar, symm, move.prob) {
+  prod <- st$prod; p2 <- prod * prod
+  one_m_p2 <- 1 - p2; log_one_m_p2 <- log(one_m_p2)
+  max.try <- max(200000, 2000 * (1 + p2) / one_m_p2)
+  thr <- 1 / (1 + p2)
+  attempts <- 0
+  repeat {
+    attempts <- attempts + 1
+    if (attempts > max.try) stop("Rejection sampler for h is taking too long to generate a valid proposal.
+         Try reducing eps or adjusting other tuning parameters (lam, w, move.prob),
+         or use a different starting model.")
+    prop <- if (runif(1L) <= thr) samp_g_vs3(curr, ncovar, st, smp) else samp_f_vs(curr, ncovar, symm, move.prob)
+    dg <- exp(lookup_logp_vs(prop, curr, st$nb) - st$best - st$cc)
+    df <- dens_f_vs(prop, curr, ncovar, symm, move.prob)
+    if (log(runif(1L)) < log(dens_h_val(dg, df, prod)) + log_one_m_p2 - log(dg + p2 * df)) return(prop)
   }
-  
-  prod_clamped <- pmax(pmin(prod, 1 - 1e-16), .Machine$double.eps)
-  
-  return(unname(cbind(prod, acos(prod_clamped))))
+}
+
+samp_phi_vs3 <- function(model, st, smp, ncovar, symm, move.prob, eps) {
+  p2 <- st$prod^2
+  if (p2 == 1) return(samp_f_vs(model, ncovar, symm, move.prob))
+  u <- runif(1L)
+  coef <- if (eps == 1) p2 else cos(eps * st$theta)^2
+  if (u <= coef) samp_f_vs(model, ncovar, symm, move.prob)
+  else samp_h_vs3(model, st, smp, ncovar, symm, move.prob)
+}
+
+## threads used by the C++ kernels (CRAN policy: at most 2 by default)
+geommc_threads <- function() as.integer(getOption("geommc.threads", 2L))
+
+## log posterior of a neighbour `prop` of `curr`, looked up from curr's tables
+## (every proposal and every reverse move in geomc.vs is a neighbour).
+lookup_logp_vs <- function(prop, curr, nb) {
+  l1 <- length(prop); l0 <- length(curr)
+  inprop <- prop %in% curr
+  if (l1 == l0 + 1L) return(nb$add[prop[!inprop]])
+  incurr <- curr %in% prop
+  if (l1 == l0 - 1L) return(nb$del[curr[!incurr]])
+  if (l1 == l0 && l0 > 0L && sum(!inprop) == 1L)
+    return(nb$swap[prop[!inprop], which(!incurr)])
+  NA_real_
+}
+
+## h(prop|curr) given g(prop|curr) and f(prop|curr) already in hand
+dens_h_val <- function(dg, df, prod) {
+  if (prod == 1) return(0)
+  (sqrt(dg) - prod * sqrt(df))^2 / (1 - prod^2)
+}
+
+## log phi(prop | curr); logp.prop = log posterior of prop (already known)
+log_phi_vs2 <- function(prop, curr, logp.prop, prod, theta, ncovar, logp.best, log.cc, symm, move.prob, eps) {
+  coef <- if (eps == 1) prod^2 else cos(eps * theta)^2
+  df <- dens_f_vs(prop, curr, ncovar, symm, move.prob)
+  dg <- exp(logp.prop - logp.best - log.cc)
+  log(coef * df + (1 - coef) * dens_h_val(dg, df, prod))
 }
 #model is the indices of \gamma==1
 #' @noRd
@@ -123,6 +183,7 @@ dens_f_vs <- function(proposed, curr, ncovar, symm, move.prob) {
     return(0)
   
   if (p1 == p0 + 1L) {         # add
+    if (p0 == 0L) return(1 / ncovar)
     if (symm) {
       move.prob <- c(0.5 * (ncovar - p0) / ncovar,
                      0.5 * p0 / ncovar,
@@ -132,6 +193,7 @@ dens_f_vs <- function(proposed, curr, ncovar, symm, move.prob) {
   }
   
   if (p1 == p0 - 1L) {         # delete
+    if (p0 == ncovar) return(1 / ncovar)
     if (symm) {
       move.prob <- c(0.5 * (ncovar - p0) / ncovar,
                      0.5 * p0 / ncovar,
@@ -142,11 +204,6 @@ dens_f_vs <- function(proposed, curr, ncovar, symm, move.prob) {
   
   return(0)
 }
-
-dens_g_vs<- function(proposed,logp.best,log_cc,X,yty,Xty,mult.c,add.c,lam,logw){
-  return(exp(logp_vs_in(proposed,X,yty,Xty,mult.c,add.c,lam,logw)-logp.best-log_cc))
-}
-
 samp_g_vs <- function(model, ncovar, logp.add, logp.del, logp.swap, logp.best)
 {
   p0 <- length(model)
@@ -202,225 +259,4 @@ samp_g_vs <- function(model, ncovar, logp.add, logp.del, logp.swap, logp.best)
   model[swapout_pos] <- swapin
   
   return(sort.int(model))
-}
-
-#h(x|curr) with prod_curr
-dens_h_vs=function(prop,curr,prod,ncovar,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw){
-  if (prod ==1) return(numeric(1))
-  
-  dens_g_vals <- dens_g_vs(prop,logp.best,log.cc,X,yty,Xty,mult.c,add.c,lam,logw)
-  dens_f_val  <- sqrt(dens_f_vs(prop,curr,ncovar,symm,move.prob))
-  
-  tmp <- sqrt(dens_g_vals) - prod * dens_f_val
-  return((tmp^2) / (1 - prod^2))
-}
-#sample from u(.|curr)
-samp_u_vs = function(curr,prod,ncovar,logp.add,logp.del,logp.swap,logp.best,symm,move.prob){
-  threshold <- 1 / (1 + prod * prod)
-    if(runif(1L) <= threshold) return(samp_g_vs(curr,ncovar,logp.add,logp.del,logp.swap,logp.best))
-    else return(samp_f_vs(curr,ncovar,symm,move.prob))
-}
-#sample from h(.|curr)#is called only if prod<1
-samp_h_vs = function(curr,prod,ncovar,logp.add,logp.del,logp.swap,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw){
-  p2     <- prod*prod
-  one_m_p2 <- 1 - p2
-  log_one_m_p2 <- log(one_m_p2)
-  
-  max.try <- max(200000, 2000 * (1 + p2) / one_m_p2)
-    success <- FALSE
-    attempts <- 0
-    while (!success) {
-      attempts <- attempts + 1
-      if (attempts > max.try) {
-        stop(print(
-          "Rejection sampler for h is taking too long to generate a valid proposal. 
-         Try reducing eps or adjusting other tuning parameters (lam, w, move.prob), 
-         or use a different starting model."))
-      }
-      
-            prop=samp_u_vs(curr,prod,ncovar,logp.add,logp.del,logp.swap,logp.best,symm,move.prob)
-            dg <- dens_g_vs(prop,logp.best,log.cc,X,yty,Xty,mult.c,add.c,lam,logw)
-            df <- dens_f_vs(prop,curr,ncovar,symm,move.prob)
-            num <- dens_h_vs(prop,curr,prod,ncovar,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw)
-            log.accept <-log(num)+log_one_m_p2-log(dg+ p2*df)
-            if (log(runif(1L)) < log.accept) {
-              success <- TRUE
-            }
-  }
-  return(prop)
-}
-
-
-log_phi_vs = function(prop,curr,prod,theta,ncovar,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw,eps){
-  if(eps==1){
-    p2<- prod^2 
-    return(log(p2*dens_f_vs(prop,curr,ncovar,symm,move.prob)+(1-p2)*dens_h_vs(prop,curr,prod,ncovar,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw)))
-    } else{
-      coef=(cos(eps*theta))^2
-      return(log(coef*dens_f_vs(prop,curr,ncovar,symm,move.prob)+(1-coef)*dens_h_vs(prop,curr,prod,ncovar,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw)))
-    }
-}
-#sample from phi(|curr)
-samp_phi_vs = function(model,prod,theta,ncovar,logp.add,logp.del,logp.swap,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw,eps){
-  p2 <- prod^2
-    if(p2==1){
-        return(samp_f_vs(model,ncovar,symm,move.prob))
-            }else{
-              u = runif(1L)
-    if(eps==1){
-        if(u<=p2){
-            return(samp_f_vs(model,ncovar,symm,move.prob))
-        }else
-        {return(samp_h_vs(model,prod,ncovar,logp.add,logp.del,logp.swap,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw))
-            }
-    }else{
-        coef=cos(eps*theta)^2
-        if(u<=coef){
-          return(samp_f_vs(model,ncovar,symm,move.prob))
-        }else{
-          return(samp_h_vs(model,prod,ncovar,logp.add,logp.del,logp.swap,logp.best,log.cc,symm,move.prob,X,yty,Xty,mult.c,add.c,lam,logw))
-          }
-    }
-    }
-}
-### A function to compute the log (unormalized) posterior probabilities for all models
-### in the "added" set for the current model.
-### codes of addvar_vs, delvar_vs and swapvar_vs are modified from the codes in the R package bravo
-addvar_vs <- function (model,n,p, x, yty, xty, mult.c, add.c, lam, logw, R0 = NULL, v0 = NULL, D,xbar){
-  p0 = length(model)
-
-  xtx <- n - 1
-
-  if (p0 == 0) { # There is no variable in the model
-    R1 <- sqrt(xtx+lam)
-    RSS <- yty - (xty/R1)^2+add.c
-    logp <- 0.5*log(lam)-0.5*log(xtx+lam)-mult.c*log(RSS) + logw
-    return(list(logp=logp))
-  }
-
-  # else there's at least one variable
-
-  D0 <- D[model]
-  x0bar <- xbar[model]
-  x0t <- D0*{t(x[,model,drop=FALSE]) - x0bar}
-
-  if(is.null(R0)) {
-    R0 = chol(tcrossprod(x0t) + diag(x = lam,nrow = p0));
-  }
-  if(is.null(v0)) {
-    v0 = backsolve(R0,xty[model],transpose = T)
-  }
-
-
-  S1 <- backsolve(R0,x0t,transpose = T);
-  if(p0 == 1) S1 = matrix(S1,nrow = 1)
-
-  S1 <-  S1 - rowMeans(S1); # For numerical stability.
-
-  S  <- S1 %*% x;
-
-  S <- S %*% Diagonal(p,x=D)
-
-  if(class(S)[1] == "dgeMatrix") {
-    sts <- colSumSq_dge(S@x,S@Dim)
-  } else {
-    sts <- colSumSq_matrix(S)
-  }
-
-  sts[model] <- 0;
-  s0 <- sqrt({xtx+lam} - sts)
-
-  u <- (xty-crossprod(S, v0))/s0
-  u[model] = 0;
-  logdetR1 <- sum(log(diag(R0))) + log(s0)
-  RSS <- {yty - sum(v0^2)} - u^2+add.c
-  RSS[model] = 1 # whatever, they are going to be set to -Inf
-  logp <- 0.5*(p0+1)*log(lam) - logdetR1 - mult.c*log(RSS) + (p0+1)*logw
-  logp = as.numeric(logp)
-  logp[model] <- -Inf
-  return(list(logp=logp))
-}
-### A function to compute the log (unormalized) posterior probabilities for all models
-### in the "deleted" set for the current model.
-delvar_vs <- function(model,p, x, yty, xty, mult.c, add.c, lam, logw, D, xbar) {
-  p0 <- length(model)
-  logp <- numeric(p)
-  if (p0 == 0) {  ##added it
-    logp <- rep(-Inf,p) ##added it
-  }else{
-    if (p0 == 1) {
-    logp.del <- -mult.c*log(add.c+yty)
-    #RSS.del <- NULL ##added it
-  } else {
-    logp.del <- numeric(p0)
-    x0 <- scale(x[, model, drop=F])
-    xgx <- crossprod(x0) + lam*diag(p0)
-    for (j in 1:p0) {
-      # delete one variable in the current model
-      model.temp <- model[-j]
-      R0 <- chol(xgx[-j, -j])
-      logdetR0 <- sum(log(diag(R0)))
-      if(is.nan(logdetR0)) logdetR0 = Inf
-      RSS0 <- yty - sum(backsolve(R0, xty[model.temp], transpose = T)^2)
-      if(RSS0 <= 0) RSS0 = .Machine$double.eps
-      logp.del[j] <- 0.5*(p0-1)*log(lam) - logdetR0 - mult.c*log(RSS0+add.c) + (p0-1)*logw
-    }
-  }
-  logp[model] <- logp.del
-  logp[-model] <- -Inf
-  }
-  return(list(logp=logp))
-}
-
-
-### A function to compute the log (unormalized) posterior probabilities for all models
-### in the "swapped" set for the current model.
-swapvar_vs <- function(model, n, p, x, yty, xty, mult.c, add.c, lam, logw, D, xbar) {
-  p0 <- length(model)
-  xtx <- n - 1
-    if (p0 == 0) {  ##added it
-    logp <- rep(-Inf,p) ##added it
-  }else{
-  #if (swapOnly == T) {
-    logp <- matrix(0, nrow=p, ncol=p0)
-    if (p0 == 1) {
-      r1 <- addvar_vs(model=NULL, n, p, x=x, yty=yty, xty=xty, mult.c, add.c, lam=lam, logw=logw, D=D, xbar=xbar)
-      logp[, 1] <- r1$logp
-      logp[model, 1] <- -Inf
-    } else {
-      x0 <- scale(x[, model, drop=F])
-      xgx <- crossprod(x0) + lam*diag(p0)
-      x0x1 <- crossprod(x0, x)
-      x0x <- x0x1 %*% Diagonal(p,x=D)
-      for (j in 1:p0) {
-        # delete one variable in the current model
-        model.temp <- model[-j]
-        R0 <- chol(xgx[-j, -j])
-        logdetR0 <- sum(log(diag(R0)))
-        if(is.nan(logdetR0)) logdetR0 = Inf
-        v0 <- backsolve(R0, xty[model.temp], transpose = T)
-
-        # add back another variable from the remaning variables
-        S <- backsolve(R0, x0x[-j, , drop=F], transpose = T)
-        if(length(model.temp) == 1) S = matrix(S, nrow = 1)
-        if(class(S)[1] == "dgeMatrix") {
-          sts <- colSumSq_dge(S@x,S@Dim)
-        } else {
-          sts <- colSumSq_matrix(S)
-        }
-        sts[model] <- 0;
-        s0 <- sqrt({xtx+lam} - sts)
-
-        u <- (xty-crossprod(S, v0))/s0
-        u[model] = 0;
-        logdetR1 <- sum(log(diag(R0))) + log(s0)
-        RSS <- {yty - sum(v0^2)} - u^2+add.c
-        RSS[model] = 1 # whatever, they are going to be set to -Inf
-        logp1 <- 0.5*(p0)*log(lam) - logdetR1 - mult.c*log(RSS) + p0*logw
-        logp[, j] = as.numeric(logp1)
-        logp[model, j] <- -Inf
-      }
-    }
-  }
-  return(list(logp=logp))
 }

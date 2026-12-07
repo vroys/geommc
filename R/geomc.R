@@ -36,6 +36,18 @@
 #' \code{bhat.coef} function or the importance sampling, rather than numerical integration or closed-form Gaussian expressions,
 #' for computing the Bhattacharyya coefficient \eqn{\langle \sqrt{f}, \sqrt{g_i} \rangle} for discrete distributions.
 #' 
+#' \strong{Estimated geodesic distances (Algorithm 2).} When \code{gaus = FALSE} and \code{bhat.coef} is not
+#' supplied, the Bhattacharyya coefficients are estimated (by importance sampling if \code{imp$enabled = TRUE},
+#' otherwise by numerical integration) and clipped to \eqn{[0,1]}. The resulting plug-in mixture proposal is then
+#' in general not normalized, and \code{geomc} runs Algorithm 2 of Roy (2024): the proposal is sampled exactly by
+#' rejection from an envelope mixture \eqn{e_x = w_0 f + \sum_i w_i g_i}, and the usual Metropolis-Hastings ratio is used.
+#' The resulting chain is reversible with respect to \eqn{\psi_u(x) \propto C_x \psi(x)}, where \eqn{C_x} is the
+#' normalizing constant of the plug-in proposal at \eqn{x}; when \eqn{C_x} is constant (e.g. \code{ind = TRUE}) this is
+#' the target itself. Consistent estimates of \eqn{E_\psi t} are obtained by self-normalized reweighting with the
+#' returned \code{weights}, i.e. \code{sum(weights * t(samples)) / sum(weights)}. For discrete targets with
+#' \code{ind = FALSE}, set \code{imp$dictionary = TRUE} so that the estimate at a state is computed once and reused
+#' whenever the state is revisited (required for Algorithm 2).
+#'
 #' For a discussion and several illustrative examples of the \code{geomc} function, see the package vignette
 #' \code{vignette(package="geommc")}.
 #' @param logp Either a function that evaluates the logarithm of the un-normalized target density (pdf or pmf) to sample from, or
@@ -88,7 +100,7 @@
 #' @param ind is False if either the base density, \eqn{f} or the approximate target density, \eqn{g} depends on
 #'  the current state \eqn{x}. Default is False.
 #' @param gaus is True if both \eqn{f} and \eqn{g} are normal distributions. Default is True.
-#' @param imp A list of three elements controlling optional importance sampling.
+#' @param imp A list of three (optionally four) elements controlling optional importance sampling.
 #'   This list has components:
 #'   \itemize{
 #'     \item \code{enabled} Logical. If \code{FALSE} (default),
@@ -100,7 +112,11 @@
 #'     \item \code{samp.base} Logical. If \code{TRUE}, the samples in the
 #'       importance sampler are drawn from the base density \eqn{f};
 #'       otherwise they are drawn from the approximate target density \eqn{g}.
-#'       Default is \code{FALSE}.
+#'       Default is \code{TRUE}.
+#'       \item \code{dictionary} Optional logical (default \code{FALSE}). If \code{TRUE}, the estimated
+#'       Bhattacharyya coefficients are stored for every state at which they are computed and reused when the
+#'       state is revisited. Set it \code{TRUE} for discrete targets when \code{ind = FALSE}; it is ignored when
+#'       the coefficients are not estimated or \code{ind = TRUE}
 #'   }
 #'   When \code{gaus = TRUE}, the \code{imp} argument is ignored. Also, when \code{bhat.coef} is provided, 
 #'   the \code{imp} argument is ignored.
@@ -120,6 +136,12 @@
 #' by the user.}
 #' \item{\code{var.ap.tar}}{The default covariance matrix used for the approximate target density if not provided
 #'  by the user.}
+#' \item{\code{trials}}{Integer vector; \code{trials[i]} is the number of envelope draws needed by the proposal sampler at the
+#' state \code{samples[i, ]} (geometric with success probability \eqn{C_x/E_x}, independent of the draw).}
+#' \item{\code{env.mass}}{Vector of envelope masses \eqn{E_x} (\eqn{\le 3}) at the states \code{samples[i, ]}.}
+#' \item{\code{weights}}{The importance weights \code{trials / env.mass}, with conditional mean \eqn{1/C_x};
+#' use \code{sum(weights * t(samples)) / sum(weights)} to estimate \eqn{E_\psi t}.}
+
 #' @author Vivekananda Roy <vroy@iastate.edu>
 #' @references Roy, V.(2024) A geometric approach to informative MCMC sampling https://arxiv.org/abs/2406.09010
 #' @examples
@@ -283,7 +305,7 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
       if (!all(vapply(mean.ap.tar.list, function(z) length(z) == dd && all(is.finite(z)), logical(1L)))) {
         stop(sprintf("Each element of mean.ap.tar must be a finite numeric vector of length %d", dd))
       }
-      mean.ap.tar <- function(x) unlist(mean.ap.tar.list, use.names = FALSE)
+      mean.ap.tar <- local({ v <- unlist(mean.ap.tar.list, use.names = FALSE); function(x) v })
     }
     
     if (is.list(var.ap.tar)) {
@@ -319,7 +341,7 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
           }
         }
       }
-      var.ap.tar <- function(x) do.call(cbind, lapply(var.ap.tar.list, as.matrix))
+      var.ap.tar <- local({ V <- do.call(cbind, lapply(var.ap.tar.list, as.matrix)); function(x) V })
     }
     
     if (is.list(dens.ap.tar)) {
@@ -341,9 +363,9 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
       }
     }
     
-    k.mean <- if (exists("mean.ap.tar.list")) length(mean.ap.tar.list) else NA_integer_
-    k.var  <- if (exists("var.ap.tar.list"))  length(var.ap.tar.list)  else NA_integer_
-    k.dens <- if (exists("dens.ap.tar.list")) length(dens.ap.tar.list) else NA_integer_
+    k.mean <- if (exists("mean.ap.tar.list", inherits = FALSE)) length(mean.ap.tar.list) else NA_integer_
+    k.var  <- if (exists("var.ap.tar.list", inherits = FALSE))  length(var.ap.tar.list)  else NA_integer_
+    k.dens <- if (exists("dens.ap.tar.list", inherits = FALSE)) length(dens.ap.tar.list) else NA_integer_
     
     k_list <- c(k.mean, k.var, k.dens)
     k_list <- k_list[!is.na(k_list)]
@@ -355,7 +377,9 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
   }
 
   log.target <- function(x) logtarget.user(x, ...)
-
+  user.dens.base <- !is.null(dens.base); user.dens.ap.tar <- !is.null(dens.ap.tar); user.samp.ap.tar <- !is.null(samp.ap.tar)
+  ap.lists <- exists("mean.ap.tar.list", inherits = FALSE) && exists("var.ap.tar.list", inherits = FALSE)
+  
 
   test_eval <- try(log.target(initial), silent = TRUE)
   
@@ -370,7 +394,7 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
   if(missing(n.iter)) stop("n.iter must be provided")
   check_positive_integer(n.iter, "n.iter")
 
-  logp_initial <- log.target(initial)
+  logp_initial <- test_eval
   if(is.na(logp_initial)) {
     stop("log.target(initial) returns NA")
   }
@@ -404,7 +428,9 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
   if (!is.logical(imp$samp.base) || length(imp$samp.base) != 1 || is.na(imp$samp.base))
     stop("imp$samp.base must be a single logical value")
   if (imp$enabled) check_positive_integer(imp$n.samp, "imp$n.samp")
-  
+  if (is.null(imp$dictionary)) imp$dictionary <- FALSE
+  if (!is.logical(imp$dictionary) || length(imp$dictionary) != 1 || is.na(imp$dictionary))
+    stop("imp$dictionary must be a single logical value")
   if (!is.numeric(a) || any(is.na(a)) || any(!is.finite(a)) || any(a < 0))
     stop("a must be a numeric vector of non-negative finite values")
   if (sum(a) == 0)
@@ -526,12 +552,12 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
       }
     }
     if(!is.null(dens.ap.tar)){
-      dap_len <- length(dens.ap.tar(initial, initial))
+      dap_len <- length(dap)
       if(k != dap_len)
         stop(sprintf("Inconsistency: dens.ap.tar returns %d values but mean.ap.tar implies k=%d components. These must match.", dap_len, k))
     }
   } else if(!is.null(dens.ap.tar)){
-    dap_len <- length(dens.ap.tar(initial, initial))
+    dap_len <- length(dap)
     k <- dap_len
     if(k < 1)
       stop("dens.ap.tar must return at least one density value")
@@ -566,23 +592,13 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
       stop("bhat.coef must return non-negative values")
     if(any(bhval >1))
       stop("bhat.coef must return values less than or equal to one")
-    bhval_len <- length(bhat.coef(initial))
+    bhval_len <- length(bhval)
     if(k != bhval_len)
       stop(sprintf("Inconsistency: bhat.coef returns %d values but mean.ap.tar implies k=%d components. These must match.", bhval_len, k))
     if(bhval_len < 1)
       stop("bhat.coef must return at least one value")
   }
   
-  
-  if(imp$enabled){
-    if(imp$samp.base){
-      if(is.null(samp.base)) 
-        stop("samp.base must be provided to implement importance sampling with samp.base=TRUE")
-    }else{
-      if(is.null(samp.ap.tar)) 
-        stop("samp.ap.tar must be provided to implement importance sampling with samp.base=FALSE")
-    }
-  }
 
   if (((is.null(mean.base) || is.null(var.base)) &&
        !is.null(dens.base) && !is.null(samp.base)) || ((is.null(mean.ap.tar) || is.null(var.ap.tar)) &&
@@ -608,73 +624,51 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
     model.case <- "none_missing"
   }
 
-  if (model.case == "only_base_missing"){
-    ffns=genfvar(log.target,initial,dd)
-    s.base=ffns$sd.base
-    v.base=ffns$var.base
-    dens.base=function(y,x) exp(ldens_mvnorm_diag(y, x,v.base))
-    samp.base=function(x) x+s.base*rnorm(dd)
-    mean.base=function(x) x
-    var.base=function(x) v.base*diag(dd)
-    ind=FALSE
-  }else if(ap_tar_incomplete){
-    k=1
-    fgfns=genfvargmeanvar(log.target,initial,dd)
-    s.base=fgfns$sd.base
-    v.base=fgfns$var.base
-    m.ap.tar=fgfns$mean.ap.tar
-    v.ap.tar=fgfns$var.ap.tar
-    chol.ap.tar=chol(v.ap.tar)
-    if(model.case == "both_missing"){
-      ind=FALSE
-      gaus=TRUE
-      dens.base=function(y,x) exp(ldens_mvnorm_diag(y, x,v.base))
-      samp.base=function(x) x+s.base*rnorm(dd)
-      mean.base=function(x) x
-      var.base=function(x) v.base*diag(dd)
-      if (dd == 1L) {
-        v.ap.scalar <- if (is.matrix(v.ap.tar)) v.ap.tar[1, 1] else as.numeric(v.ap.tar)
-        chol.ap.tar <- sqrt(v.ap.scalar)
-        dens.ap.tar <- function(y, x) dnorm(y, mean = m.ap.tar, sd = chol.ap.tar)
-        
-        samp.ap.tar <- function(x, kk = 1L) m.ap.tar + chol.ap.tar * rnorm(1)
-        
-        mean.ap.tar <- function(x) as.numeric(m.ap.tar)
-        var.ap.tar  <- function(x) matrix(v.ap.scalar, 1L, 1L)
-      } else {
-        chol.ap.tar <- chol(v.ap.tar)
-        
-        dens.ap.tar <- function(y, x) exp(ldens_mvnormchol(y, m.ap.tar, chol.ap.tar))
-        
-        samp.ap.tar <- function(x, kk = 1L) m.ap.tar + crossprod(chol.ap.tar, rnorm(dd))
-        
-        mean.ap.tar <- function(x) m.ap.tar
-        var.ap.tar  <- function(x) v.ap.tar
-      }
-      diag.v.ap=fgfns$diag.v.ap
-    }else if(model.case == "only_ap_tar_missing"){
-      if (dd == 1L) {
-        v.ap.scalar <- if (is.matrix(v.ap.tar)) v.ap.tar[1, 1] else as.numeric(v.ap.tar)
-        chol.ap.tar<- sqrt(v.ap.scalar)
-        dens.ap.tar <- function(y, x) dnorm(y, mean = m.ap.tar, sd = chol.ap.tar)
-        
-        samp.ap.tar <- function(x, kk = 1L) m.ap.tar + chol.ap.tar * rnorm(1)
-        
-        mean.ap.tar <- function(x) as.numeric(m.ap.tar)
-        var.ap.tar  <- function(x) matrix(v.ap.scalar, 1L, 1L)
-      } else {
-        chol.ap.tar <- chol(v.ap.tar)
-        
-        dens.ap.tar <- function(y, x) exp(ldens_mvnormchol(y, m.ap.tar, chol.ap.tar))
-        
-        samp.ap.tar <- function(x, kk = 1L) m.ap.tar + drop(crossprod(chol.ap.tar, rnorm(dd)))
-        
-        mean.ap.tar <- function(x) m.ap.tar
-        var.ap.tar  <- function(x) v.ap.tar
-      }
+  if (model.case == "only_base_missing") {
+    ffns <- genfvar(log.target, initial, dd)
+    s.base <- ffns$sd.base; v.base <- ffns$var.base
+  } else if (ap_tar_incomplete) {
+    k <- 1
+    fgfns <- genfvargmeanvar(log.target, initial, dd)
+    s.base <- fgfns$sd.base; v.base <- fgfns$var.base
+    m.ap.tar <- fgfns$mean.ap.tar; v.ap.tar <- fgfns$var.ap.tar
+    ## default approximate target N(m.ap.tar, v.ap.tar), not depending on x
+    if (dd == 1L) {
+      v.ap.scalar <- if (is.matrix(v.ap.tar)) v.ap.tar[1, 1] else as.numeric(v.ap.tar)
+      chol.ap.tar <- sqrt(v.ap.scalar)
+      dens.ap.tar <- function(y, x) dnorm(y, mean = m.ap.tar, sd = chol.ap.tar)
+      samp.ap.tar <- function(x, kk = 1L) m.ap.tar + chol.ap.tar * rnorm(1)
+      mean.ap.tar <- function(x) as.numeric(m.ap.tar)
+      var.ap.tar  <- function(x) matrix(v.ap.scalar, 1L, 1L)
+    } else {
+      chol.ap.tar <- chol(v.ap.tar)
+      dens.ap.tar <- function(y, x) exp(ldens_mvnormchol(y, m.ap.tar, chol.ap.tar))
+      samp.ap.tar <- function(x, kk = 1L) m.ap.tar + drop(crossprod(chol.ap.tar, rnorm(dd)))
+      mean.ap.tar <- function(x) m.ap.tar
+      var.ap.tar  <- function(x) v.ap.tar
     }
+    if (model.case == "both_missing") { gaus <- TRUE; diag.v.ap <- fgfns$diag.v.ap }
+  }
+  ## default base density: random walk N(x, v.base I)
+  if (model.case %in% c("both_missing", "only_base_missing")) {
+    dens.base <- function(y, x) exp(ldens_mvnorm_diag(y, x, v.base))
+    samp.base <- function(x) x + s.base * rnorm(dd)
+    mean.base <- function(x) x
+    V.base <- v.base * diag(dd)
+    var.base <- function(x) V.base
+    ind <- FALSE
   }
 
+  if(imp$enabled){
+    if(imp$samp.base){
+      if(is.null(samp.base)) 
+        stop("samp.base must be provided to implement importance sampling with samp.base=TRUE")
+    }else{
+      if(is.null(samp.ap.tar)) 
+        stop("samp.ap.tar must be provided to implement importance sampling with samp.base=FALSE")
+    }
+  }
+  
   if (!is.null(mean.base) && !is.null(var.base) &&
       (is.null(dens.base) || is.null(samp.base))) {
     dens.base <- function(y, x) {
@@ -742,79 +736,141 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
   }
 
 
-  if(length(a)!=k){a=rep.int(1/k,k)}
+  if (length(a) != k) {
+    if (!(length(a) == 1L && a == 1))
+      warning(sprintf("length(a) = %d does not match k = %d; using equal weights a = rep(1/k, k).", length(a), k))
+    a <- rep.int(1/k, k)
+  }
   ctr_accep <-0
-  samps <- matrix(NA,nrow=n.iter,ncol=dd)
+  samps <- matrix(NA_real_, nrow = n.iter, ncol = dd)
+  tick.every <- max(1L, n.iter %/% 100L)
   log.tar.store<-numeric(n.iter)
   curr <- initial
-  log.tar_curr<-log.target(curr)
+  log.tar_curr<-logp_initial
   eps <- eps
   
-  calc  <- compute_prod_theta(curr, k, gaus, imp,
-                              mean.base, var.base, dens.base, samp.base,
-                              mean.ap.tar, var.ap.tar, dens.ap.tar, samp.ap.tar,
-                              bhat.coef, diag.v.ap, dd)
-
-  if (ind) {
-    prod  <- calc[, 1]
-    theta <- calc[, 2]
+  use.cache <- dd >= 30
+  chol.cache <- make_chol_cache()
+  bc.fast <- if (use.cache) make_bc_cache() else bc
+  if (model.case %in% c("both_missing", "only_base_missing")) {
+    c0.base <- 0.5 * dd * log(2 * pi * v.base)
+    ldens.base <- function(y, x) -0.5 * sum((as.numeric(y) - as.numeric(x))^2) / v.base - c0.base
+  } else if (user.dens.base) {
+    ldens.base <- function(y, x) log(dens.base(y, x))
   } else {
-    prod_c  <- calc[, 1]
-    theta_c <- calc[, 2]
+    ldens.base <- if (use.cache) function(y, x) ldens_gauss(y, mean.base(x), var.base(x), chol.cache)
+    else function(y, x) ldens_mvnorm(y, mean.base(x), var.base(x))
   }
-
-  for (i in 1:n.iter) {
-    if (ind) {
-      proposed <- as.vector(samp_phi(
-        a, curr, prod, theta, eps,
-        dens.base, dens.ap.tar, samp.base, samp.ap.tar
-      ))
-    } else {
-      proposed <- as.vector(samp_phi(
-        a, curr, prod_c, theta_c, eps,
-        dens.base, dens.ap.tar, samp.base, samp.ap.tar
-      ))
+  if (model.case %in% c("both_missing", "only_ap_tar_missing")) {
+    ldens.ap.tar <- if (dd == 1L) function(y, x) dnorm(y, mean = m.ap.tar, sd = chol.ap.tar, log = TRUE)
+    else function(y, x) ldens_mvnormchol(y, m.ap.tar, chol.ap.tar)
+  } else if (user.dens.ap.tar) {
+    ldens.ap.tar <- function(y, x) log(dens.ap.tar(y, x))
+  } else {
+    ldens.ap.tar <- function(y, x) {
+      mu <- mean.ap.tar(x)
+      Sig <- if (dd == 1) matrix(var.ap.tar(x), nrow = dd) else var.ap.tar(x)
+      lg1 <- if (use.cache) function(y, m, S) ldens_gauss(y, m, S, chol.cache) else ldens_mvnorm
+      if (k == 1) return(lg1(y, mu, Sig))
+      vapply(seq_len(k), function(ii) {
+        idx <- ((ii - 1) * dd + 1):(ii * dd)
+        lg1(y, mu[idx], Sig[, idx, drop = FALSE])
+      }, numeric(1))
     }
-    log.tar_prop <- log.target(proposed)
-    if (!ind) {
-      calc_p   <- compute_prod_theta(proposed, k, gaus, imp,
-                                     mean.base, var.base, dens.base, samp.base,
-                                     mean.ap.tar, var.ap.tar, dens.ap.tar, samp.ap.tar,
-                                     bhat.coef, diag.v.ap, dd)
-      prod_p   <- calc_p[, 1]
-      theta_p  <- calc_p[, 2]
-    }
-    logr <- if (ind) {
-      log.tar_prop +
-        log_phi(a, curr,proposed,prod,theta,eps,dens.base,dens.ap.tar) -
-        log.tar_curr -
-        log_phi(a, proposed,curr,prod,theta,eps,dens.base,dens.ap.tar)
-    } else {
-      log.tar_prop +
-        log_phi(a,curr,proposed,prod_p,theta_p,eps,dens.base,dens.ap.tar) -
-        log.tar_curr -
-        log_phi(a,proposed,curr,prod_c,theta_c,eps,dens.base,dens.ap.tar)
-    }
-
-    if (is.na(logr)) logr <- -Inf
-    if (logr >= 0 || log(runif(1L)) < logr) {
-      curr        <- proposed
-      log.tar_curr <- log.tar_prop
-      ctr_accep    <- ctr_accep + 1
-
-      if (!ind) {
-        prod_c  <- prod_p
-        theta_c <- theta_p
+  }
+  prod_theta <- function(x) {
+    if (!gaus) {
+      if (!is.null(bhat.coef)) {
+        prod <- bhat.coef(x)
+        return(unname(cbind(prod, acos(pmin(pmax(prod, .Machine$double.eps), 1 - 1e-16)))))
       }
+      prod <- if (imp$enabled) thet_imp_fast(x, k, imp, dens.base, dens.ap.tar, samp.base, samp.ap.tar)[, 1]
+      else thet(x, k, imp, dens.base, dens.ap.tar, samp.base, samp.ap.tar)[, 1]
+      prod <- pmin(pmax(as.numeric(prod), 0), 1)
+      return(unname(cbind(prod, acos(pmin(pmax(prod, .Machine$double.eps), 1 - 1e-16)))))
     }
-    samps[i,] <- curr
-    log.tar.store[i]<-log.tar_curr
-
-    if (isTRUE(show.progress)) pb$tick()
+    mb <- mean.base(x); map <- mean.ap.tar(x); vb <- var.base(x); vap <- var.ap.tar(x)
+    out <- matrix(0, nrow = k, ncol = 2)
+    for (ii in seq_len(k)) {
+      idx <- ((ii - 1) * dd + 1):(ii * dd)
+      var_ap_i <- if (dd == 1) matrix(vap, nrow = 1)[, idx, drop = FALSE] else vap[, idx, drop = FALSE]
+      out[ii, ] <- bc.fast(mb, map[idx], vb, var_ap_i, diag.v.ap)
+    }
+    out
   }
+  est.theta <- !gaus && is.null(bhat.coef)
+  use.dict <- est.theta && !ind && isTRUE(imp$dictionary)
+  use.cpp <- isTRUE(getOption("geommc.cpp", TRUE)) && !ind && gaus && is.null(bhat.coef) &&
+    (model.case == "both_missing" ||
+       (model.case == "only_base_missing" && ap.lists && !user.dens.ap.tar && !user.samp.ap.tar))
+  if (use.cpp) {
+    mus  <- if (model.case == "both_missing") list(as.numeric(m.ap.tar)) else lapply(mean.ap.tar.list, as.numeric)
+    sigs <- if (model.case == "both_missing") list(as.matrix(v.ap.tar)) else lapply(var.ap.tar.list, as.matrix)
+    res <- geomc_gauss_cpp(log.target, as.numeric(curr), as.integer(n.iter), eps, v.base, s.base, mus, sigs,
+                           as.numeric(a), model.case == "both_missing", diag.v.ap,
+                           if (isTRUE(show.progress)) function(fr) pb$update(fr) else NULL)
+    samps <- res$samples; log.tar.store <- res$log.p; ctr_accep <- res$accepted
+  } else {
+    if (use.dict) {
+      dict <- new.env(hash = TRUE, parent = emptyenv())
+      get_theta <- function(x) {
+        key <- paste(sprintf("%.17g", x), collapse = ",")
+        val <- dict[[key]]
+        if (is.null(val)) { val <- prod_theta(x); assign(key, val, envir = dict) }
+        val
+      }
+    } else {
+      get_theta <- prod_theta
+    }
+    draw_prop <- function(curr, prod_c, theta_c) {
+      if (est.theta)
+        samp_phi_env(a, curr, prod_c, theta_c, eps, ldens.base, ldens.ap.tar, samp.base, samp.ap.tar)
+      else
+        samp_phi_fast(a, curr, prod_c, theta_c, eps, ldens.base, ldens.ap.tar, samp.base, samp.ap.tar)
+    }
+    if (est.theta) { trials <- integer(n.iter + 1L); env.mass <- numeric(n.iter + 1L) }
+    calc <- get_theta(curr)
+    prod_c <- calc[, 1]; theta_c <- calc[, 2]
+    for (i in 1:n.iter) {
+      sp <- draw_prop(curr, prod_c, theta_c)
+      if (est.theta) { trials[i] <- sp$T; env.mass[i] <- sp$E }
+      proposed <- as.vector(sp$x)
+      ## log densities of the proposal given curr (reused from the sampler if available)
+      lf.fw <- if (is.null(sp$lf)) ldens.base(proposed, curr) else sp$lf
+      lg.fw <- if (is.null(sp$lg)) ldens.ap.tar(proposed, curr) else sp$lg
+      log.tar_prop <- log.target(proposed)
+      if (!ind) {
+        calc_p <- get_theta(proposed)
+        prod_p <- calc_p[, 1]; theta_p <- calc_p[, 2]
+      } else {
+        prod_p <- prod_c; theta_p <- theta_c
+      }
+      logr <- log.tar_prop +
+        log_phi_fast(a, ldens.base(curr, proposed), ldens.ap.tar(curr, proposed), prod_p, theta_p, eps) -
+        log.tar_curr -
+        (if (is.null(sp$lphi)) log_phi_fast(a, lf.fw, lg.fw, prod_c, theta_c, eps) else sp$lphi)
+      if (is.na(logr)) logr <- -Inf
+      if (logr >= 0 || log(runif(1L)) < logr) {
+        curr <- proposed
+        log.tar_curr <- log.tar_prop
+        ctr_accep <- ctr_accep + 1
+        prod_c <- prod_p; theta_c <- theta_p
+      }
+      samps[i, ] <- curr
+      log.tar.store[i] <- log.tar_curr
+      if (isTRUE(show.progress) && (i %% tick.every == 0L || i == n.iter)) pb$update(i / n.iter)
+    }
+    if (est.theta) {
+      sp <- draw_prop(curr, prod_c, theta_c)
+      trials[n.iter + 1L] <- sp$T; env.mass[n.iter + 1L] <- sp$E
+      trials <- trials[-1L]; env.mass <- env.mass[-1L]
+      weights <- trials / env.mass              
+    }
+  }
+  alg2.out <- if (est.theta) list(trials = trials, env.mass = env.mass, weights = weights) else list()
 
     if (model.case == "both_missing") {
-    return(list(
+      return(c(list(
       var.base = v.base,
       mean.ap.tar = m.ap.tar,
       var.ap.tar = v.ap.tar,
@@ -822,30 +878,30 @@ geomc=function(logp,initial,n.iter,eps=0.5,ind=FALSE,gaus=TRUE,imp=list(enabled=
       log.p = log.tar.store,
       acceptance.rate = ctr_accep / n.iter,
       model.case = "No user-specified values detected; using default settings for base and ap.tar.",gaus=gaus,ind=ind
-    ))
+      ), alg2.out))
   } else if (model.case == "only_ap_tar_missing") {
-    return(list(
+    return(c(list(
       mean.ap.tar = m.ap.tar,
       var.ap.tar = v.ap.tar,
       samples = samps,
       log.p = log.tar.store,
       acceptance.rate = ctr_accep / n.iter,
       model.case = "No user-specified value detected; using the default setting for ap.tar.",gaus=gaus,ind=ind
-    ))
+    ), alg2.out))
   }else if (model.case == "only_base_missing") {
-    return(list(
+    return(c(list(
       var.base = v.base,
       samples = samps,
       log.p = log.tar.store,
       acceptance.rate = ctr_accep / n.iter,
       model.case = "No user-specified value detected; using the default setting for base.",gaus=gaus,ind=ind
-    ))
+    ), alg2.out))
   } else {
-    return(list(
+    return(c(list(
       samples = samps,
       log.p = log.tar.store,
       acceptance.rate = ctr_accep / n.iter,
       model.case = "User-specified settings for both base and ap.tar are being used.",gaus=gaus,ind=ind
-    ))
+    ), alg2.out))
   }
 }

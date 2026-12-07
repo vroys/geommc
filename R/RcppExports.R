@@ -18,6 +18,10 @@ bc <- function(mu1_sexp, mu2_sexp, sig1_sexp, sig2_sexp, diag_var) {
     .Call(`_geommc_bc`, mu1_sexp, mu2_sexp, sig1_sexp, sig2_sexp, diag_var)
 }
 
+geomc_gauss_cpp <- function(log_target, initial, n_iter, eps, v_base, s_base, mus, sigs, a, both_missing, diag_var, tick = NULL) {
+    .Call(`_geommc_geomc_gauss_cpp`, log_target, initial, n_iter, eps, v_base, s_base, mus, sigs, a, both_missing, diag_var, tick)
+}
+
 logp_vs_in_dense <- function(model, X, yty, Xty, mult_c, add_c, lam, logw) {
     .Call(`_geommc_logp_vs_in_dense`, model, X, yty, Xty, mult_c, add_c, lam, logw)
 }
@@ -26,20 +30,28 @@ logp_vs_in_sparse <- function(model, X, yty, Xty, mult_c, add_c, lam, logw) {
     .Call(`_geommc_logp_vs_in_sparse`, model, X, yty, Xty, mult_c, add_c, lam, logw)
 }
 
-colSumSq_dge <- function(x, dim) {
-    .Call(`_geommc_colSumSq_dge`, x, dim)
-}
-
-colSumSq_matrix <- function(x) {
-    .Call(`_geommc_colSumSq_matrix`, x)
-}
-
 colMSD_dgc <- function(mat, m) {
     .Call(`_geommc_colMSD_dgc`, mat, m)
 }
 
 colSUMIDX_dgc <- function(mat) {
     .Call(`_geommc_colSUMIDX_dgc`, mat)
+}
+
+nbr_state_cpp <- function(Ct, model, xty, n, yty, mult_c, add_c, lam, logw, symm, move_prob, threads = 1L) {
+    .Call(`_geommc_nbr_state_cpp`, Ct, model, xty, n, yty, mult_c, add_c, lam, logw, symm, move_prob, threads)
+}
+
+prep_sampler <- function(lp, K = 4096L) {
+    .Call(`_geommc_prep_sampler`, lp, K)
+}
+
+draw_sampler <- function(s) {
+    .Call(`_geommc_draw_sampler`, s)
+}
+
+colsd_dense <- function(X, threads = 1L) {
+    .Call(`_geommc_colsd_dense`, X, threads)
 }
 
 rwm <- function(log_target, initial, n_iter, sig, return_sample = FALSE) {
